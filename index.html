@@ -28,6 +28,7 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html{scroll-padding-top:72px}
+html,body{overscroll-behavior-y:contain}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
 a{color:var(--blue);text-decoration:none}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -316,6 +317,7 @@ ${Array.from({length:6},(_,i)=>`<path d="M${230+i*34} 110 q10 16 0 26 q-10 -10 0
 <text x="50" y="168" font-size="13" fill="var(--sub)">per gallon · stir · wait 30 minutes · slight chlorine smell = done</text></g></svg>`}
 };
 
+const APPVER='2026.11.30-10';
 /* ---------- icons ---------- */
 const P={
 today:'<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".8" fill="currentColor"/>',
@@ -356,7 +358,7 @@ const LOCS=['Pantry','Basement','Garage','Shed','Go-bag','Vehicle','Cache','Othe
 const PRESETS=[
 ['Water – 1 gallon jug','Water','gal',1,0],['Water – 5 gallon container','Water','containers',5,0],['Water – 55 gallon barrel','Water','barrels',55,0],['Water – case of 24 × 16.9 oz','Water','cases',3.2,0],
 ['White rice – 20 lb bag (approx.)','Food','bags',0,32000],['Dry beans – 10 lb (approx.)','Food','bags',0,15000],['Rolled oats – 42 oz canister (approx.)','Food','canisters',0,4500],
-['Canned chicken – 12.5 oz (approx.)','Food','cans',0,300],['Peanut butter – 40 oz jar (approx.)','Food','jars',0,6600],['Freeze-dried meal pouch (check label)','Food','pouches',0,500],['Cooking oil – 48 oz (approx.)','Food','bottles',0,11500],
+['Canned chicken – 12.5 oz (approx.)','Food','cans',0,300],['Peanut butter – 40 oz jar (approx.)','Food','jars',0,6600],['Freeze-dried meal pouch (check label)','Food','pouches',0,500],['MRE – full meal (approx.)','Food','meals',0,1250],['Emergency ration bar – 3600 cal pack (check label)','Food','packs',0,3600],['Emergency ration bar – 2400 cal pack (check label)','Food','packs',0,2400],['Emergency meal – generic (estimate 700 cal)','Food','meals',0,700],['Cooking oil – 48 oz (approx.)','Food','bottles',0,11500],
 ['Propane – 20 lb tank','Power & Fuel','tanks',0,0],['Gasoline – 5 gal can (stabilized)','Power & Fuel','cans',0,0],['Unscented bleach 6%','Hygiene & Sanitation','bottles',0,0],['Tourniquet (CAT/SOF-T)','Medical','each',0,0],['AA batteries','Power & Fuel','each',0,0]];
 const CHECK=[
 ['co','Carbon monoxide alarms on every level, tested','power-co'],['smoke','Smoke alarms tested this month','shelter-home-hardening'],['noaa','NOAA weather radio programmed (SAME 013227)','local-noaa-radio'],
@@ -493,11 +495,11 @@ function showLock(){
    if(!L.querySelector('#lack').checked){err.textContent='Please confirm you understand.';return;}
    go.disabled=true;go.textContent='Encrypting…';
    try{
-    SALT=crypto.getRandomValues(new Uint8Array(16));KEY=await keyFrom(pw.value,SALT,ITER);MEM={};
+    SALT=crypto.getRandomValues(new Uint8Array(16));KEY=await keyFrom(pw.value,SALT,ITER,true);MEM={};
     const old=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k==='holdfast.index'||k==='holdfast.v1'||k.startsWith('holdfast.scen.'))old.push(k);}}catch(x){}
     old.forEach(k=>MEM[k]=rawGet(k));
     initData();await persist();
-    if(rawGet(VK)){old.forEach(rawDel);}else throw new Error('save');
+    if(rawGet(VK)){old.forEach(rawDel);await saveSession();}else throw new Error('save');
     L.remove();startApp();
    }catch(x){KEY=null;go.disabled=false;go.textContent='Encrypt and continue';err.textContent='Couldn’t save to this device’s storage. Check that the browser allows site storage.';}
    return;
@@ -506,9 +508,9 @@ function showLock(){
   if(f.until>now()){err.textContent=`Too many attempts. Try again in ${Math.ceil((f.until-now())/1000)} seconds.`;return;}
   go.disabled=true;go.textContent='Unlocking…';
   try{
-   const v=JSON.parse(rawGet(VK));const salt=unb64(v.salt);const key=await keyFrom(pw.value,salt,v.iter||ITER);
+   const v=JSON.parse(rawGet(VK));const salt=unb64(v.salt);const key=await keyFrom(pw.value,salt,v.iter||ITER,true);
    const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct));
-   MEM=JSON.parse(new TextDecoder().decode(pt));KEY=key;SALT=salt;rawDel(FK);
+   MEM=JSON.parse(new TextDecoder().decode(pt));KEY=key;SALT=salt;rawDel(FK);await saveSession();
    initData();L.remove();startApp();
   }catch(x){
    const n=f.n+1;const wait=n>=5?Math.min(900,30*2**(n-5)):0;rawSet(FK,JSON.stringify({n,until:wait?now()+wait*1000:0}));
@@ -518,8 +520,22 @@ function showLock(){
  });
 }
 let idleT=null,hiddenAt=0;
-async function lockNow(){if(!unlocked)return;unlocked=false;try{await persist();}catch(e){}KEY=null;MEM={};S=fresh();document.body.innerHTML='';location.reload();}
-const bump=()=>{clearTimeout(idleT);idleT=setTimeout(lockNow,(IX.lockAfter||5)*60000);};
+async function lockNow(){if(!unlocked)return;unlocked=false;clearSession();try{await persist();}catch(e){}KEY=null;MEM={};S=fresh();document.body.innerHTML='';location.reload();}
+/* Session: lets a refresh or accidental reload skip the passphrase until the auto-lock time. Kept in sessionStorage, which the browser clears when the tab or app is closed. */
+const SSK='holdfast.session';let lastTouch=0;
+async function saveSession(){try{if(!KEY)return;const raw=await crypto.subtle.exportKey('raw',KEY);sessionStorage.setItem(SSK,JSON.stringify({k:b64(raw),s:b64(SALT),exp:now()+(IX.lockAfter||5)*60000}));}catch(e){}}
+function touchSession(){if(now()-lastTouch<15000)return;lastTouch=now();try{const o=JSON.parse(sessionStorage.getItem(SSK)||'null');if(o){o.exp=now()+(IX.lockAfter||5)*60000;sessionStorage.setItem(SSK,JSON.stringify(o));}}catch(e){}}
+function clearSession(){try{sessionStorage.removeItem(SSK);}catch(e){}}
+async function resumeSession(){
+ try{const o=JSON.parse(sessionStorage.getItem(SSK)||'null');const vr=rawGet(VK);
+  if(!o||!vr||o.exp<now()){clearSession();return false;}
+  const v=JSON.parse(vr);if(v.salt!==o.s){clearSession();return false;}
+  const key=await crypto.subtle.importKey('raw',unb64(o.k),{name:'AES-GCM'},true,['encrypt','decrypt']);
+  const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(v.iv)},key,unb64(v.ct));
+  MEM=JSON.parse(new TextDecoder().decode(pt));KEY=key;SALT=unb64(o.s);initData();startApp();return true;
+ }catch(e){clearSession();return false;}
+}
+const bump=()=>{clearTimeout(idleT);idleT=setTimeout(lockNow,(IX.lockAfter||5)*60000);touchSession();};
 ['pointerdown','keydown','scroll','touchstart'].forEach(ev=>addEventListener(ev,()=>{if(unlocked)bump();},{passive:true}));
 addEventListener('pagehide',()=>{if(unlocked)persist();});
 document.addEventListener('visibilitychange',()=>{if(!unlocked)return;if(document.hidden){hiddenAt=now();persist();}else if(hiddenAt&&now()-hiddenAt>Math.min(60000,(IX.lockAfter||5)*60000))lockNow();});
@@ -529,7 +545,7 @@ function changePass(){
   try{const st=JSON.parse(rawGet(VK));const k=await keyFrom(v.cur,unb64(st.salt),st.iter||ITER);await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(st.iv)},k,unb64(st.ct));}catch(e){toast('Current passphrase is wrong');return false;}
   if(v.n1.length<12||strength(v.n1)<2){toast('New passphrase is too weak');return false;}
   if(v.n1!==v.n2){toast('New passphrases don’t match');return false;}
-  SALT=crypto.getRandomValues(new Uint8Array(16));KEY=await keyFrom(v.n1,SALT,ITER);await persist();toast('Passphrase changed');}});
+  SALT=crypto.getRandomValues(new Uint8Array(16));KEY=await keyFrom(v.n1,SALT,ITER,true);await persist();await saveSession();toast('Passphrase changed');}});
 }
 
 /* ---------- derived ---------- */
@@ -577,6 +593,7 @@ let animated=false;const animOnce=()=>animated?'':(animated=true,'anim');
 function vToday(){
  const wd=waterDays(),fd=foodDays(),rp=readyPct();
  const gaps=[];
+ {const nc=S.inventory.filter(i=>i.cat==='Food'&&!(+i.cal>0));if(nc.length)gaps.push([`${nc.length} food item${nc.length>1?'s have':' has'} no calories`,`${nc.map(i=>esc(i.name)).slice(0,3).join(', ')}${nc.length>3?'…':''}: not counted in food days. Tap to fix`,'nav:supplies','var(--red)','food']);}
  if(!humans().length)gaps.push(['No people added yet','Water and food days assume 1 person until you add everyone','nav:people','var(--blue)','people']);
  if(!S.meta.setupDone)gaps.push(['Finish guided setup','Tell Holdfast about your household so targets fit','act:setup','var(--acc)','plans']);
  if(wd<14)gaps.push([`Water: ${wd<1?'under a day':fmtD(wd)+' days'} of 14`,`Need about ${fmtN(Math.max(0,14*waterNeed()-totGal()))} more gallons`,'nav:supplies','var(--blue)','drop']);
@@ -606,7 +623,8 @@ function vToday(){
 function itemRow(i){
  const e=expState(i),ci=CATICON[i.cat]||CATICON.Other;
  const sub=[i.loc,i.gal?fmtN(i.gal*i.qty)+' gal':'',i.cal?fmtN(i.cal*i.qty)+' cal':'',i.exp?'exp '+i.exp:''].filter(Boolean).map(esc).join(' · ');
- return `<div class="row"><span class="ico" style="background:${ci[1]}">${ic(ci[0])}</span><button class="main" data-edit-item="${esc(i.id)}" style="border:0;background:none;text-align:left;cursor:pointer;padding:0"><div class="t">${esc(i.name)}</div><div class="s">${sub||'&nbsp;'}</div></button>${e?`<span class="badge ${e[0]}">${e[1]}</span>`:''}<span class="qty"><button data-qty="${esc(i.id)}" data-d="-1" aria-label="Less">−</button><button data-setqty="${esc(i.id)}" aria-label="Set quantity" style="min-width:52px;width:auto;height:auto;border-radius:8px;background:none;color:var(--ink);font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;padding:2px 4px">${esc(i.qty)}<span class="s" style="display:block;font-size:11px;font-weight:400;color:var(--sub)">${esc(i.unit||'')}</span></button><button data-qty="${esc(i.id)}" data-d="1" aria-label="More">+</button></span></div>`;
+ const nocal=i.cat==='Food'&&!(+i.cal>0);
+ return `<div class="row"><span class="ico" style="background:${ci[1]}">${ic(ci[0])}</span><button class="main" data-edit-item="${esc(i.id)}" style="border:0;background:none;text-align:left;cursor:pointer;padding:0"><div class="t">${esc(i.name)}</div><div class="s">${sub||'&nbsp;'}</div></button>${e?`<span class="badge ${e[0]}">${e[1]}</span>`:''}${nocal?'<span class="badge red">No calories</span>':''}<span class="qty"><button data-qty="${esc(i.id)}" data-d="-1" aria-label="Less">−</button><button data-setqty="${esc(i.id)}" aria-label="Set quantity" style="min-width:52px;width:auto;height:auto;border-radius:8px;background:none;color:var(--ink);font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;padding:2px 4px">${esc(i.qty)}<span class="s" style="display:block;font-size:11px;font-weight:400;color:var(--sub)">${esc(i.unit||'')}</span></button><button data-qty="${esc(i.id)}" data-d="1" aria-label="More">+</button></span></div>`;
 }
 function vSupplies(){
  const q=ui.supQ.toLowerCase();
@@ -809,9 +827,10 @@ function vSettings(){
  <button class="row" data-act="prefetch"><span class="main"><div class="t">Download all photos now</div><div class="s">${IX.refsAt?'Last updated '+esc(new Date(IX.refsAt).toLocaleDateString()):'Not downloaded yet'}${hasCache()?'':' · offline saving needs the installed app (https)'}</div></span>${chev}</button>
  <div class="row"><span class="main"><div class="t">Large text in articles</div></span><input type="checkbox" id="bigtext" ${IX.bigText?'checked':''} style="width:24px;height:24px;flex:none" aria-label="Large text"></div></div>
  <h2>Security</h2><div class="list"><button class="row" data-act="lock"><span class="ico" style="background:var(--acc)">${ic('settings')}</span><span class="main"><div class="t">Lock now</div></span>${chev}</button>
- <div class="row"><span class="main"><div class="t">Auto-lock after</div><div class="s">Also locks after a minute in the background</div></span><select id="lockafter" aria-label="Auto-lock after" style="border:0;background:var(--fill);border-radius:8px;padding:6px 8px">${[1,5,15,30].map(m=>`<option value="${m}" ${(IX.lockAfter||5)===m?'selected':''}>${m} min</option>`).join('')}</select></div>
+ <div class="row"><span class="main"><div class="t">Auto-lock after</div><div class="s">Also locks after a minute in the background. A refresh within this time doesn't ask again; closing the app does.</div></span><select id="lockafter" aria-label="Auto-lock after" style="border:0;background:var(--fill);border-radius:8px;padding:6px 8px">${[1,5,15,30].map(m=>`<option value="${m}" ${(IX.lockAfter||5)===m?'selected':''}>${m} min</option>`).join('')}</select></div>
  <button class="row" data-act="changepass"><span class="main"><div class="t">Change passphrase</div></span>${chev}</button></div>
  <div class="card pad" style="margin-top:14px"><div class="status" data-status style="padding:0">${statusHTML()}</div><p class="note" style="margin:8px 0 0">All data is encrypted with AES-256 using your passphrase and stored only on this device. The app is blocked from connecting to the internet. Clearing browser data erases it, so keep an encrypted backup somewhere else.</p></div>
+ <p class="note">Holdfast version ${APPVER}</p>
  <div class="btns" style="margin-top:18px"><button class="btn danger" data-act="erase">Erase this scenario’s data</button></div>`;
 }
 function vMore(){
@@ -908,7 +927,14 @@ function editItem(id){
  sheet(it?'Edit item':'New item',pre+fields(ITEM_F,it||{cat:ui.supCat&&CATS.includes(ui.supCat)?ui.supCat:'Water'})+(it?`<button class="btn danger" data-del style="width:100%">Delete item</button>`:''),{
   onOpen:(w,close)=>{const p=w.querySelector('#preset');if(p)p.onchange=()=>{const v=PRESETS[+p.value];if(!v)return;const set=(k,x)=>{const el=w.querySelector(`[name=${k}]`);if(el)el.value=x;};set('name',v[0]);set('cat',v[1]);set('unit',v[2]);set('gal',v[3]||'');set('cal',v[4]||'');};
    const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const idx=S.inventory.indexOf(it);S.inventory.splice(idx,1);commit('inventory');close();toast('Item deleted',()=>{S.inventory.splice(idx,0,it);commit('inventory');});};},
-  onOk:w=>{const v=readFields(w,ITEM_F);if(!v.name)return need(w,'name','Give the item a name to save it');v.qty=v.qty===''?0:v.qty;
+  onOk:w=>{const v=readFields(w,ITEM_F);if(!v.name)return need(w,'name','Give the item a name to save it');
+   if(v.cat==='Food'&&!(+v.cal>0)&&!w.dataset.calok){
+    if(!w.querySelector('.calask')){const bar=document.createElement('div');bar.className='warnbox calask';bar.setAttribute('role','alert');
+     bar.innerHTML='<b>How many calories per unit?</b> Food days are counted from calories, so without this the item adds 0 days. Check the label, or pick an estimate:<div class="chips" style="flex-wrap:wrap;padding:10px 0 4px">'+[[700,'1 meal ≈ 700'],[1250,'MRE ≈ 1,250'],[2400,'Ration bar 2,400'],[3600,'Ration bar 3,600'],[2000,'1 person-day ≈ 2,000']].map(([n,l])=>`<button type="button" class="chip" style="background:var(--card)" data-cal="${n}">${l}</button>`).join('')+'</div><button type="button" class="btn plain" data-calskip>Save without calories</button>';
+     w.querySelector('.sheetbody').prepend(bar);w.querySelector('.sheetbody').scrollTop=0;
+     bar.querySelectorAll('[data-cal]').forEach(b=>b.onclick=()=>{w.querySelector('[name=cal]').value=b.dataset.cal;w.querySelector('[data-ok]').click();});
+     bar.querySelector('[data-calskip]').onclick=()=>{w.dataset.calok=1;w.querySelector('[data-ok]').click();};}
+    return false;}v.qty=v.qty===''?0:v.qty;
    if(it)Object.assign(it,v,{upd:now()});else S.inventory.push(Object.assign({id:uid(),upd:now()},v));commit('inventory');toast(it?'Saved':'Added');}});
 }
 const PERSON_F=[{k:'name',label:'Name'},{k:'kind',label:'Type',type:'select',opts:['Adult','Child','Infant','Pet']},{k:'dob',label:'Birth year (optional)',type:'number'},{k:'allergies',label:'Allergies'},{k:'meds',label:'Medications and doses',type:'textarea',hint:'Also kept in the printable binder'},{k:'conditions',label:'Medical notes',type:'textarea'},{k:'skills',label:'Skills',type:'multi',opts:SKILLS},{k:'phone',label:'Phone'},{k:'notes',label:'Other notes (sizes, needs, vet info)',type:'textarea'}];
@@ -954,7 +980,7 @@ function openArt(id){
 /* ---------- backup ---------- */
 function b64(buf){const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);}
 const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function keyFrom(pw,salt,iter=250000){const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
+async function keyFrom(pw,salt,iter=250000,ext=false){const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},base,{name:'AES-GCM',length:256},ext,['encrypt','decrypt']);}
 async function pack(data,pw){
  const payload=data.scenarios?{app:'holdfast',format:2,exported:new Date().toISOString(),scenarios:data.scenarios}:{app:'holdfast',format:1,exported:new Date().toISOString(),scenario:scenName(),sections:Object.keys(data.__secs||{}),data:data.body};
  if(!pw)return JSON.stringify(payload,null,1);
@@ -1180,7 +1206,7 @@ function startApp(){
  if(!S.meta.setupDone&&!S.inventory.length&&!S.people.length)setTimeout(()=>{if(!W)openSetup();},600);
 }
 if(!window.crypto||!crypto.subtle){document.body.innerHTML='<p style="padding:24px;font:16px system-ui">Holdfast needs a secure browser context to encrypt your data. Open it from an https:// address or as a local file in Chrome, Edge or Firefox.</p>';}
-else showLock();
+else resumeSession().then(ok=>{if(!ok)showLock();});
 }
 </script>
 <script>if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)&&!window.claude){addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));}</script>
