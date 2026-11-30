@@ -413,11 +413,11 @@ let saving=null,again=false;
 async function persist(){
  if(!KEY)return;
  if(saving){again=true;return saving;}
- saving=(async()=>{do{again=false;
+ saving=(async()=>{try{do{again=false;
   const iv=crypto.getRandomValues(new Uint8Array(12));
   const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},KEY,new TextEncoder().encode(JSON.stringify(MEM)));
   if(!rawSet(VK,JSON.stringify({app:'holdfast',v:1,kdf:'PBKDF2-SHA256',iter:ITER,cipher:'AES-256-GCM',salt:b64(SALT),iv:b64(iv),ct:b64(ct)})))toast('Device storage is full. Download a backup, then remove old scenarios.');
- }while(again);})();
+ }while(again);}catch(e){toast('Couldn’t save to this device. Download a backup now.');setStatus('full');}})();
  try{await saving;}finally{saving=null;}
 }
 let IX={active:null,list:[],tourDone:false,lockAfter:5};
@@ -455,7 +455,7 @@ async function flush(){
  if(dirty.size){clearTimeout(saveT);saveT=setTimeout(flush,900);}
 }
 function setStatus(m){saveMode=m;const el=document.querySelectorAll('[data-status]');el.forEach(e=>e.innerHTML=statusHTML());}
-function statusHTML(){const map={account:['var(--green)','Saved to your account'],device:['var(--green)','Encrypted on this device'],full:['var(--red)','Account storage full – export a backup'],loading:['var(--ter)','Connecting…']};const [c,t]=map[saveMode]||map.device;return `<span class="dot" style="background:${c}"></span>${t}`;}
+function statusHTML(){const map={account:['var(--green)','Saved to your account'],device:['var(--green)','Encrypted on this device'],full:['var(--red)','Save failed – download a backup'],loading:['var(--ter)','Connecting…']};const [c,t]=map[saveMode]||map.device;return `<span class="dot" style="background:${c}"></span>${t}`;}
 
 async function attachDb(){
  setStatus('device');
@@ -521,6 +521,7 @@ let idleT=null,hiddenAt=0;
 async function lockNow(){if(!unlocked)return;unlocked=false;try{await persist();}catch(e){}KEY=null;MEM={};S=fresh();document.body.innerHTML='';location.reload();}
 const bump=()=>{clearTimeout(idleT);idleT=setTimeout(lockNow,(IX.lockAfter||5)*60000);};
 ['pointerdown','keydown','scroll','touchstart'].forEach(ev=>addEventListener(ev,()=>{if(unlocked)bump();},{passive:true}));
+addEventListener('pagehide',()=>{if(unlocked)persist();});
 document.addEventListener('visibilitychange',()=>{if(!unlocked)return;if(document.hidden){hiddenAt=now();persist();}else if(hiddenAt&&now()-hiddenAt>Math.min(60000,(IX.lockAfter||5)*60000))lockNow();});
 function changePass(){
  const F=[{k:'cur',label:'Current passphrase',type:'password'},{k:'n1',label:'New passphrase (12+ characters)',type:'password'},{k:'n2',label:'Confirm new passphrase',type:'password'}];
@@ -564,7 +565,8 @@ function navHTML(){
  $('#tabs').innerHTML=TABS.map(([k,l])=>`<button data-nav="${k}" aria-current="${k===cur||(k==='more'&&moreSet.includes(cur))}">${ic(k)}${l}</button>`).join('');
 }
 const navBtn=([k,l,i],cur)=>`<button class="navi" data-nav="${k}" aria-current="${k===cur}">${ic(i)}${l}</button>`;
-function go(v){ui.view=v;if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);render();$('#view').focus({preventScroll:true});window.scrollTo(0,0);}
+function flushDrafts(){const el=document.getElementById('newstep');if(el&&el.value.trim()&&ui.plan){const p=S.plans.find(x=>x.id===ui.plan);if(p){p.steps.push(step(el.value.trim(),(document.getElementById('newph')||{}).value||'Before'));p.upd=now();el.value='';commit('plans');toast('Your typed step was added to the plan');}}}
+function go(v){flushDrafts();ui.view=v;if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);render();$('#view').focus({preventScroll:true});window.scrollTo(0,0);}
 
 /* ---------- views ---------- */
 function ringSVG(vals){
@@ -855,9 +857,23 @@ function sheet(title,html,{ok='Save',onOk,onOpen,cancel='Cancel'}={}){
  const L=$('#layer');const w=document.createElement('div');w.className='scrim';
  w.innerHTML=`<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="sheethead"><button class="btn plain" data-x>${cancel}</button><b>${esc(title)}</b>${ok?`<button class="btn plain" data-ok style="font-weight:700">${ok}</button>`:'<span></span>'}</div><div class="sheetbody">${html}</div></div>`;
  L.appendChild(w);requestAnimationFrame(()=>w.classList.add('in'));
+ let dirty=false;
  const close=()=>{w.classList.remove('in');setTimeout(()=>w.remove(),250);document.removeEventListener('keydown',key);};
- const key=e=>{if(e.key==='Escape')close();};document.addEventListener('keydown',key);
- w.addEventListener('click',async e=>{if(e.target===w||e.target.closest('[data-x]'))close();else if(e.target.closest('[data-ok]')){if(!onOk||(await onOk(w))!==false)close();}});
+ const tryClose=()=>{
+  if(!dirty||!ok){close();return;}
+  if(w.querySelector('.discard')){close();return;}
+  const bar=document.createElement('div');bar.className='warnbox discard';bar.setAttribute('role','alert');
+  bar.innerHTML='<b>Not saved yet. </b>Save your changes or discard them.<div class="btns" style="margin-top:10px"><button class="btn" data-ok2>Save</button><button class="btn danger" data-discard>Discard</button></div>';
+  w.querySelector('.sheetbody').prepend(bar);w.querySelector('.sheetbody').scrollTop=0;
+  bar.querySelector('[data-discard]').onclick=close;bar.querySelector('[data-ok2]').onclick=()=>w.querySelector('[data-ok]').click();
+ };
+ const key=e=>{if(e.key==='Escape')tryClose();};document.addEventListener('keydown',key);
+ w.addEventListener('input',()=>{dirty=true;});w.addEventListener('change',()=>{dirty=true;});
+ w.addEventListener('keydown',e=>{if(e.key==='Enter'&&ok&&e.target.tagName==='INPUT'&&e.target.type!=='checkbox'&&e.target.id!=='pastebox'){e.preventDefault();w.querySelector('[data-ok]').click();}});
+ let busy=false;
+ w.addEventListener('click',async e=>{if(e.target.closest('[data-multi]'))dirty=true;
+  if(e.target===w||e.target.closest('[data-x]'))tryClose();
+  else if(e.target.closest('[data-ok]')){if(busy)return;busy=true;let r;try{r=onOk?await onOk(w):true;}finally{busy=false;}if(r!==false){dirty=false;close();}}});
  if(onOpen)onOpen(w,close);
  const f=w.querySelector('input,select,textarea');if(f&&matchMedia('(min-width:760px)').matches)setTimeout(()=>f.focus(),300);
  return {w,close};
@@ -871,6 +887,7 @@ function fields(defs,v={}){
   else inp=`<input id="${id}" name="${d.k}" type="${d.type||'text'}" ${d.type==='number'?'inputmode="decimal" step="any"':''} value="${esc(val)}" placeholder="${esc(d.ph||'')}" ${d.list?`list="${id}_l"`:''}>${d.list?`<datalist id="${id}_l">${d.list.map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`:''}`;
   return `<div class="fld"><label for="${id}">${esc(d.label)}</label>${inp}${d.hint?`<span class="hint">${esc(d.hint)}</span>`:''}</div>`}).join('')}</div>`;
 }
+function need(w,k,msg){toast(msg);const el=w.querySelector(`[name="${k}"]`);if(el){el.focus();el.style.outline='2px solid var(--red)';}return false;}
 function readFields(w,defs){const o={};for(const d of defs){if(d.type==='multi'){o[d.k]=[...w.querySelectorAll(`[data-multi="${d.k}"][aria-pressed=true]`)].map(b=>b.dataset.v);continue;}const el=w.querySelector(`[name="${d.k}"]`);o[d.k]=el?el.value.trim():'';if(d.type==='number'&&o[d.k]!=='')o[d.k]=+o[d.k];}return o;}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-multi]');if(b){b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true');}});
 let toastT;
@@ -891,38 +908,38 @@ function editItem(id){
  sheet(it?'Edit item':'New item',pre+fields(ITEM_F,it||{cat:ui.supCat&&CATS.includes(ui.supCat)?ui.supCat:'Water'})+(it?`<button class="btn danger" data-del style="width:100%">Delete item</button>`:''),{
   onOpen:(w,close)=>{const p=w.querySelector('#preset');if(p)p.onchange=()=>{const v=PRESETS[+p.value];if(!v)return;const set=(k,x)=>{const el=w.querySelector(`[name=${k}]`);if(el)el.value=x;};set('name',v[0]);set('cat',v[1]);set('unit',v[2]);set('gal',v[3]||'');set('cal',v[4]||'');};
    const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const idx=S.inventory.indexOf(it);S.inventory.splice(idx,1);commit('inventory');close();toast('Item deleted',()=>{S.inventory.splice(idx,0,it);commit('inventory');});};},
-  onOk:w=>{const v=readFields(w,ITEM_F);if(!v.name){w.querySelector('[name=name]').focus();return false;}v.qty=v.qty===''?0:v.qty;
+  onOk:w=>{const v=readFields(w,ITEM_F);if(!v.name)return need(w,'name','Give the item a name to save it');v.qty=v.qty===''?0:v.qty;
    if(it)Object.assign(it,v,{upd:now()});else S.inventory.push(Object.assign({id:uid(),upd:now()},v));commit('inventory');toast(it?'Saved':'Added');}});
 }
 const PERSON_F=[{k:'name',label:'Name'},{k:'kind',label:'Type',type:'select',opts:['Adult','Child','Infant','Pet']},{k:'dob',label:'Birth year (optional)',type:'number'},{k:'allergies',label:'Allergies'},{k:'meds',label:'Medications and doses',type:'textarea',hint:'Also kept in the printable binder'},{k:'conditions',label:'Medical notes',type:'textarea'},{k:'skills',label:'Skills',type:'multi',opts:SKILLS},{k:'phone',label:'Phone'},{k:'notes',label:'Other notes (sizes, needs, vet info)',type:'textarea'}];
 function editPerson(id){const p=id?S.people.find(x=>x.id===id):null;
  sheet(p?'Edit':'New person or pet',fields(PERSON_F,p||{kind:'Adult'})+(p?`<button class="btn danger" data-del style="width:100%">Remove</button>`:''),{
   onOpen:(w,close)=>{const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const i=S.people.indexOf(p);S.people.splice(i,1);commit('people');close();toast('Removed',()=>{S.people.splice(i,0,p);commit('people');});};},
-  onOk:w=>{const v=readFields(w,PERSON_F);if(!v.name)return false;if(p)Object.assign(p,v,{upd:now()});else S.people.push(Object.assign({id:uid(),upd:now()},v));commit('people');}});}
+  onOk:w=>{const v=readFields(w,PERSON_F);if(!v.name)return need(w,'name','Enter a name to save');if(p)Object.assign(p,v,{upd:now()});else S.people.push(Object.assign({id:uid(),upd:now()},v));commit('people');toast(`${p?'Saved':'Added'} ${v.name} · ${humans().length} ${humans().length===1?'person':'people'}${pets().length?`, ${pets().length} pet${pets().length>1?'s':''}`:''}`);}});}
 const CONTACT_F=[{k:'name',label:'Name'},{k:'cat',label:'Group',type:'select',opts:['Out-of-area','Family','Emergency','Medical','Utility','Neighbor','Other']},{k:'rel',label:'Relationship or role'},{k:'phone',label:'Phone',type:'tel'},{k:'alt',label:'Other way to reach (radio call sign, email, address)'},{k:'notes',label:'Notes',type:'textarea'}];
 function editContact(id){const c=id?S.contacts.find(x=>x.id===id):null;
  sheet(c?'Edit contact':'New contact',fields(CONTACT_F,c||{cat:'Family'})+(c?`<button class="btn danger" data-del style="width:100%">Delete contact</button>`:''),{
   onOpen:(w,close)=>{const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const i=S.contacts.indexOf(c);S.contacts.splice(i,1);commit('comms');close();toast('Deleted',()=>{S.contacts.splice(i,0,c);commit('comms');});};},
-  onOk:w=>{const v=readFields(w,CONTACT_F);if(!v.name)return false;if(c)Object.assign(c,v,{upd:now()});else S.contacts.push(Object.assign({id:uid(),upd:now()},v));commit('comms');}});}
+  onOk:w=>{const v=readFields(w,CONTACT_F);if(!v.name)return need(w,'name','Enter a name to save');toast(c?'Contact saved':'Contact added');if(c)Object.assign(c,v,{upd:now()});else S.contacts.push(Object.assign({id:uid(),upd:now()},v));commit('comms');}});}
 const RADIO_F=[{k:'label',label:'Label'},{k:'freq',label:'Frequency or channel'},{k:'svc',label:'Service',type:'select',opts:['NOAA','FRS','GMRS','MURS','CB','Ham','Other']},{k:'notes',label:'Notes (tone, schedule, net time)',type:'textarea'}];
 function editRadio(id){const r=id?S.radio.find(x=>x.id===id):null;
  sheet(r?'Edit channel':'New channel',fields(RADIO_F,r||{svc:'GMRS'})+(r?`<button class="btn danger" data-del style="width:100%">Delete channel</button>`:''),{
   onOpen:(w,close)=>{const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const i=S.radio.indexOf(r);S.radio.splice(i,1);commit('comms');close();toast('Deleted',()=>{S.radio.splice(i,0,r);commit('comms');});};},
-  onOk:w=>{const v=readFields(w,RADIO_F);if(!v.label)return false;if(r)Object.assign(r,v,{upd:now()});else S.radio.push(Object.assign({id:uid(),upd:now()},v));commit('comms');}});}
+  onOk:w=>{const v=readFields(w,RADIO_F);if(!v.label)return need(w,'label','Enter a label to save');toast(r?'Channel saved':'Channel added');if(r)Object.assign(r,v,{upd:now()});else S.radio.push(Object.assign({id:uid(),upd:now()},v));commit('comms');}});}
 function editMeet(){const F=[{k:'home',label:'Just outside the home',ph:'e.g. mailbox at the end of the driveway'},{k:'local',label:'In the neighborhood',ph:'e.g. church parking lot'},{k:'away',label:'Out of town',ph:'e.g. relative’s house in another county'}];
- sheet('Meeting places',fields(F,S.meet),{onOk:w=>{S.meet=readFields(w,F);commit('comms');}});}
+ sheet('Meeting places',fields(F,S.meet),{onOk:w=>{S.meet=readFields(w,F);commit('comms');toast('Meeting places saved');}});}
 const PROJ_F=[{k:'title',label:'Project'},{k:'system',label:'System',type:'select',opts:['',...SYSTEMS]},{k:'phase',label:'Phase',type:'select',opts:[1,2,3,4]},{k:'status',label:'Status',type:'select',opts:['Planned','In progress','Done']},{k:'cost',label:'Estimated cost ($)',type:'number'},{k:'notes',label:'Materials, steps, notes',type:'textarea'}];
 function editProject(id){const p=id?S.compound.projects.find(x=>x.id===id):null;
  sheet(p?'Edit project':'New project',fields(PROJ_F,p||{phase:1,status:'Planned'})+(p?`<button class="btn danger" data-del style="width:100%">Delete project</button>`:''),{
   onOpen:(w,close)=>{const d=w.querySelector('[data-del]');if(d)d.onclick=()=>{const i=S.compound.projects.indexOf(p);S.compound.projects.splice(i,1);commit('core');close();toast('Deleted',()=>{S.compound.projects.splice(i,0,p);commit('core');});};},
-  onOk:w=>{const v=readFields(w,PROJ_F);if(!v.title)return false;if(p)Object.assign(p,v,{upd:now()});else S.compound.projects.push(Object.assign({id:uid(),upd:now()},v));commit('core');}});}
+  onOk:w=>{const v=readFields(w,PROJ_F);if(!v.title)return need(w,'title','Enter a project name to save');toast(p?'Project saved':'Project added');if(p)Object.assign(p,v,{upd:now()});else S.compound.projects.push(Object.assign({id:uid(),upd:now()},v));commit('core');}});}
 function editSystem(s){const v=S.compound.systems[s]||{};const F=[{k:'status',label:'Current strength',type:'select',opts:['','Weak','Partial','Solid']},{k:'now',label:'What you have now',type:'textarea'},{k:'target',label:'Where you want to be',type:'textarea'},{k:'next',label:'Next step'}];
- sheet(s,fields(F,v),{onOk:w=>{S.compound.systems[s]=readFields(w,F);commit('core');}});}
+ sheet(s,fields(F,v),{onOk:w=>{S.compound.systems[s]=readFields(w,F);commit('core');toast('Saved');}});}
 function editPlanMeta(p){const F=[{k:'title',label:'Title'},{k:'trigger',label:'Trigger: when to start this plan',type:'textarea'},{k:'notes',label:'Notes, roles, who does what',type:'textarea'}];
- sheet(p?'Edit plan':'New plan',fields(F,p||{}),{onOk:w=>{const v=readFields(w,F);if(!v.title)return false;if(p)Object.assign(p,v,{upd:now()});else{const np=Object.assign({id:uid(),scen:'Custom',arts:[],steps:[],upd:now()},v);S.plans.push(np);ui.plan=np.id;}commit('plans');}});}
+ sheet(p?'Edit plan':'New plan',fields(F,p||{}),{onOk:w=>{const v=readFields(w,F);if(!v.title)return need(w,'title','Enter a title to save');toast(p?'Plan saved':'Plan created');if(p)Object.assign(p,v,{upd:now()});else{const np=Object.assign({id:uid(),scen:'Custom',arts:[],steps:[],upd:now()},v);S.plans.push(np);ui.plan=np.id;}commit('plans');}});}
 function editHH(k){const labels={name:'Household name',address:'Street address',city:'City',county:'County',elevation:'Elevation (feet)',zone:'Garden zone',waterSource:'Water source',heat:'Backup heat',generator:'Generator',notes:'Notes'};
  const F=[{k,label:labels[k],type:k==='notes'?'textarea':k==='elevation'?'number':'text'}];
- sheet(labels[k],fields(F,S.household),{onOk:w=>{S.household[k]=readFields(w,F)[k];commit('core');}});}
+ sheet(labels[k],fields(F,S.household),{onOk:w=>{S.household[k]=readFields(w,F)[k];commit('core');toast('Saved');}});}
 
 /* ---------- library ---------- */
 function openArt(id){
@@ -1050,15 +1067,15 @@ function drawWiz(){
  <div class="wizbody"><h2>${esc(st.t)}</h2><p class="why">${esc(st.why)}</p><div id="wf">${st.f()}</div></div>
  <div class="wizfoot"><button class="btn sec" data-wprev ${W.i?'':'style="visibility:hidden"'}>Back</button><div class="btns"><button class="btn plain" data-wskip ${W.i===W.steps.length-1?'style="display:none"':''}>Skip</button><button class="btn" data-wnext>${W.i===W.steps.length-1?'Finish':'Continue'}</button></div></div>`;
 }
-function wizSave(){const st=W.steps[W.i];const pn=$('.wiz [name=pname]');if(pn&&pn.value.trim()){S.people.push({id:uid(),name:pn.value.trim(),kind:$('.wiz [name=pkind]').value,skills:[],upd:now()});pn.value='';}if(st.save)st.save($('.wiz'));commit('core','people','comms','inventory');}
+function wizSave(){const st=W.steps[W.i];const pn=$('.wiz [name=pname]');if(pn&&pn.value.trim()){const nm=pn.value.trim();S.people.push({id:uid(),name:nm,kind:$('.wiz [name=pkind]').value,skills:[],upd:now()});pn.value='';toast('Added '+nm);}if(st.save)st.save($('.wiz'));commit('core','people','comms','inventory');}
 document.addEventListener('click',e=>{
  if(!W||!e.target.closest('.wiz'))return;const t=e.target;
  if(t.closest('[data-wclose]')){wizSave();$('.wiz').remove();W=null;return;}
  if(t.closest('[data-wnext]')){wizSave();if(W.i===W.steps.length-1){S.meta.setupDone=true;commit('core');$('.wiz').remove();W=null;go('today');if(!IX.tourDone)setTimeout(tour,400);return;}W.i++;drawWiz();return;}
- if(t.closest('[data-wskip]')){W.i++;drawWiz();return;}
+ if(t.closest('[data-wskip]')){wizSave();W.i++;drawWiz();return;}
  if(t.closest('[data-wprev]')){wizSave();W.i--;drawWiz();return;}
  const o=t.closest('[data-wopt]');if(o){S.household[o.dataset.wopt]=o.dataset.v;commit('core');drawWiz();return;}
- if(t.closest('[data-wadd]')){const w=$('.wiz');const n=w.querySelector('[name=pname]').value.trim();if(!n){w.querySelector('[name=pname]').focus();return;}S.people.push({id:uid(),name:n,kind:w.querySelector('[name=pkind]').value,skills:[],upd:now()});commit('people');drawWiz();setTimeout(()=>$('.wiz [name=pname]')?.focus(),50);}
+ if(t.closest('[data-wadd]')){const w=$('.wiz');const n=w.querySelector('[name=pname]').value.trim();if(!n){w.querySelector('[name=pname]').focus();return;}S.people.push({id:uid(),name:n,kind:w.querySelector('[name=pkind]').value,skills:[],upd:now()});commit('people');drawWiz();toast('Added '+n);setTimeout(()=>$('.wiz [name=pname]')?.focus(),50);}
 });
 
 /* ---------- tour ---------- */
@@ -1094,7 +1111,7 @@ document.addEventListener('click',async e=>{
  if(el=t.closest('[data-libcat]')){ui.libCat=el.dataset.libcat;render();return;}
  if(el=t.closest('[data-check]')){const k=el.dataset.check;S.checks[k]=!S.checks[k];commit('core');return;}
  if(el=t.closest('[data-plan]')){ui.plan=el.dataset.plan;render();window.scrollTo(0,0);return;}
- if(el=t.closest('[data-back]')){ui.plan=null;render();return;}
+ if(el=t.closest('[data-back]')){flushDrafts();ui.plan=null;render();return;}
  if(el=t.closest('[data-step]')){const p=S.plans.find(x=>x.id===ui.plan);const s=p&&p.steps.find(x=>x.id===el.dataset.step);if(s){s.done=!s.done;p.upd=now();commit('plans');}return;}
  if(el=t.closest('[data-delstep]')){const p=S.plans.find(x=>x.id===ui.plan);const i=p.steps.findIndex(x=>x.id===el.dataset.delstep);const s=p.steps.splice(i,1)[0];p.upd=now();commit('plans');toast('Step removed',()=>{p.steps.splice(i,0,s);commit('plans');});return;}
  if(el=t.closest('[data-person]')){editPerson(el.dataset.person);return;}
@@ -1150,7 +1167,7 @@ document.addEventListener('change',e=>{
  if(t.dataset.cap){S.compound.capacity[t.dataset.cap]=Math.max(0,+t.value||0);commit('core');}
  if(t.id==='impfile'&&t.files[0]){const f=t.files[0];f.text().then(importText);t.value='';}
 });
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='newstep'){e.preventDefault();$('[data-act=addstep]').click();}});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.name==='pname'&&e.target.closest('.wiz')){e.preventDefault();$('.wiz [data-wadd]').click();return;}if(e.key==='Enter'&&e.target.id==='newstep'){e.preventDefault();$('[data-act=addstep]').click();}});
 window.addEventListener('online',()=>{if(unlocked)prefetchRefs(false);});
 window.addEventListener('hashchange',()=>{if(!unlocked)return;const h=location.hash.slice(1);if(h&&h!==ui.view&&NAV.some(n=>n[0]===h)||h==='more'){ui.view=h;ui.plan=null;render();}});
 
